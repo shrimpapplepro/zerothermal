@@ -3,6 +3,10 @@ Copyright 2026 shrimpapplepro, MIT license (see LICENSE).
 
 core/ is shared with zeroterrarium (same author, MIT).
 
+src/mlx90640.cpp computes temperatures with the calibration method of Melexis'
+MLX90640 driver (https://github.com/melexis/mlx90640-library, Apache License 2.0),
+rewritten for this app. The A010 frame format follows Sipeed's MaixSense A010 wiki.
+
 third_party/stb_truetype.h: stb_truetype v1.26 by Sean Barrett, public domain or MIT
 (see the end of the file).
 

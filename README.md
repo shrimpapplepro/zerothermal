@@ -2,13 +2,22 @@
 
 A thermal camera and 3D depth camera viewer for the M5Stack CardputerZero.
 
-- **Thermal**: MLX90640 (32x24) on the Grove port. The app powers the port itself and turns it off again on exit.
+- **Thermal**: MLX90640 (32x24), e.g. the M5Stack Unit Thermal, on the Grove port. The app powers the port itself and turns it off again on exit.
 - **Depth**: Sipeed MaixSense A010 ToF camera (100x100) on USB (set the USB-SW switch to host), or on a UART
   with `ZT_A010_PORT=/dev/ttyS0 ZT_A010_BAUD=115200`.
 
 Views: **1** Thermal, **2** Depth, **3** Fused (temperature painted on the depth image), **4** 3D point cloud
 (a heat terrain when there is no depth camera). Press **H** for keys. **S** saves a screenshot plus CSVs of
 temperatures and distances to `~/Pictures/Thermal`.
+
+| Thermal | Depth | Fused | 3D |
+| --- | --- | --- | --- |
+| ![Thermal](docs/view1.png) | ![Depth](docs/view2.png) | ![Fused](docs/view3.png) | ![3D](docs/view4.png) |
+
+(Simulator screenshots with made-up sensors.)
+
+The MaixSense A010 support is written from Sipeed's protocol description and has not been tried on the
+hardware yet.
 
 Build: `cmake -B build -G Ninja && cmake --build build && ./build/zerothermal` runs the simulator with made-up
 sensors. `tools/build-device.sh` builds the arm64 .deb on a remote Debian trixie host.
