@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Thermal
+Comment=Thermal camera and 3D depth camera viewer
+Exec=/usr/bin/zerothermal
+Icon=share/images/zerothermal.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false

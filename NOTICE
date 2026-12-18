@@ -1,0 +1,13 @@
+Thermal for the CardputerZero
+Copyright 2026 shrimpapplepro, MIT license (see LICENSE).
+
+core/ is shared with zeroterrarium (same author, MIT).
+
+third_party/stb_truetype.h: stb_truetype v1.26 by Sean Barrett, public domain or MIT
+(see the end of the file).
+
+third_party/fonts/ (used by the desktop simulator only; the device uses its system fonts):
+  NunitoSans-*.ttf    SIL Open Font License 1.1, see third_party/fonts/OFL-NunitoSans.txt
+  DejaVuSans*.ttf     Bitstream Vera / DejaVu licence, see third_party/fonts/LICENSE-DejaVu.txt
+
+The app icon (assets/zerothermal.png) is drawn by tools/make-icon.swift.

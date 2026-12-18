@@ -1,0 +1,5 @@
+build/
+build-dev/
+dist/
+.DS_Store
+tools/local.env

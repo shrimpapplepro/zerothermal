@@ -1,0 +1,528 @@
+#include "sensors.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <stdarg.h>
+#include <mutex>
+#include <thread>
+
+#include "a010.h"
+#include "platform.h"
+
+#if ZC_DEVICE
+#include <linux/i2c-dev.h>
+#include <linux/i2c.h>
+#include <sys/ioctl.h>
+#endif
+
+namespace sensors {
+
+namespace {
+
+std::mutex g_mu;
+std::condition_variable g_cv;
+bool g_stop = false, g_active = true;
+Thermal g_thermal;
+Depth g_depth;
+Status g_tstat, g_dstat;
+std::thread g_tthread, g_dthread;
+
+void setStatus(Status& s, State st, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+void setStatus(Status& s, State st, const char* fmt, ...) {
+    char buf[96];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    std::lock_guard<std::mutex> l(g_mu);
+    if (s.state != st || s.text != buf) {
+        if (st == kError || st == kRunning) fprintf(stderr, "zerothermal: %s\n", buf);
+        s.state = st;
+        s.text = buf;
+        zc::wake();
+    }
+}
+
+// Sleep up to `sec`; false if we should stop. While inactive, waits until active again.
+bool nap(double sec) {
+    std::unique_lock<std::mutex> l(g_mu);
+    g_cv.wait_for(l, std::chrono::duration<double>(sec), [] { return g_stop; });
+    while (!g_active && !g_stop) g_cv.wait(l);
+    return !g_stop;
+}
+bool active() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_active && !g_stop;
+}
+bool fake() {
+#if ZC_DEVICE
+    const char* f = getenv("ZT_FAKE");
+    return f && *f == '1';
+#else
+    return true;
+#endif
+}
+
+// Fill dead pixels from their live neighbours.
+void patchBroken(const mlx::Params& p, float* t) {
+    if (!p.nBroken) return;
+    for (int i = 0; i < mlx::kPixels; i++) {
+        if (!p.broken[i]) continue;
+        int r = i / mlx::kCols, c = i % mlx::kCols;
+        float s = 0;
+        int n = 0;
+        const int d[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (auto& k : d) {
+            int rr = r + k[0], cc = c + k[1];
+            if (rr < 0 || cc < 0 || rr >= mlx::kRows || cc >= mlx::kCols) continue;
+            int j = rr * mlx::kCols + cc;
+            if (p.broken[j]) continue;
+            s += t[j];
+            n++;
+        }
+        if (n) t[i] = s / n;
+    }
+}
+
+// ---- fakes (simulator) ---------------------------------------------------------------------------
+void fakeThermal() {
+    setStatus(g_tstat, kRunning, "Thermal: simulated MLX90640");
+    Thermal th;
+    double t0 = zc::now();
+    while (nap(0.25)) {
+        double t = zc::now() - t0;
+        float fx = 16 + 7 * sinf((float)t * 0.4f), fy = 11 + 2 * sinf((float)t * 0.7f);
+        for (int r = 0; r < mlx::kRows; r++)
+            for (int c = 0; c < mlx::kCols; c++) {
+                float v = 21.5f + 0.06f * r;  // room, a little warmer towards the floor
+                float dx = (c - fx) / 4.5f, dy = (r - fy) / 6.0f;
+                float face = expf(-(dx * dx + dy * dy) * 1.6f);
+                v += face * 14.5f;
+                float mx = (c - 27) / 1.6f, my = (r - 18) / 2.0f;  // a hot mug
+                v = std::max(v, 22.0f + 38.0f * expf(-(mx * mx + my * my)));
+                v += ((rand() & 255) / 255.0f - 0.5f) * 0.3f;
+                th.t[r * mlx::kCols + c] = v;
+            }
+        th.ta = 29.0f;
+        th.hz = 4;
+        std::lock_guard<std::mutex> l(g_mu);
+        th.seq = g_thermal.seq + 1;
+        g_thermal = th;
+        zc::wake();
+    }
+}
+
+void fakeDepth() {
+    setStatus(g_dstat, kRunning, "Depth: simulated A010");
+    Depth d;
+    d.rows = d.cols = 100;
+    d.mm.resize(100 * 100);
+    double t0 = zc::now();
+    while (nap(1.0 / 15)) {
+        double t = zc::now() - t0;
+        // A room: back wall at 2.4 m, floor below, a ball moving in front, a box on the right.
+        float bx = 0.35f * sinf((float)t * 0.6f), by = 0.05f, bz = 1.0f, br = 0.22f;
+        for (int r = 0; r < 100; r++)
+            for (int c = 0; c < 100; c++) {
+                float u = (c - 49.5f) / 49.5f * tanf(35 * (float)M_PI / 180);
+                float v = (r - 49.5f) / 49.5f * tanf(30 * (float)M_PI / 180);
+                float z = 2.4f;
+                if (v > 0.02f) z = std::min(z, 0.55f / v);  // floor 0.55 m below
+                // box: x 0.45..0.9, y -0.1..0.55 at z 1.5
+                float bxw = u * 1.5f, byw = v * 1.5f;
+                if (bxw > 0.45f && bxw < 0.9f && byw > -0.1f && byw < 0.55f) z = std::min(z, 1.5f);
+                // ball: ray-sphere
+                float dx = u, dy = v, dz = 1, len = sqrtf(dx * dx + dy * dy + 1);
+                dx /= len, dy /= len, dz /= len;
+                float ox = -bx, oy = -by, oz = -bz;
+                float b = ox * dx + oy * dy + oz * dz, cc = ox * ox + oy * oy + oz * oz - br * br;
+                float disc = b * b - cc;
+                if (disc > 0) {
+                    float hit = -b - sqrtf(disc);
+                    if (hit > 0) z = std::min(z, hit * dz);
+                }
+                float n = ((rand() & 255) / 255.0f - 0.5f) * 0.01f;
+                d.mm[r * 100 + c] = (uint16_t)std::min(2500.0f, (z + n) * 1000);
+            }
+        d.hz = 15;
+        std::lock_guard<std::mutex> l(g_mu);
+        d.seq = g_depth.seq + 1;
+        g_depth = d;
+        zc::wake();
+    }
+}
+
+#if ZC_DEVICE
+// ---- MLX90640 on the Grove port -----------------------------------------------------------------
+constexpr const char* kGrove5v = "/sys/class/leds/grove_5v_out/brightness";
+constexpr const char* kGroveFun = "/sys/class/leds/grove_fun/brightness";
+constexpr int kAddr = 0x33;
+
+int readInt(const char* p) {
+    FILE* f = fopen(p, "r");
+    if (!f) return -1;
+    int v = -1;
+    if (fscanf(f, "%d", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+bool writeInt(const char* p, int v) {
+    FILE* f = fopen(p, "w");
+    if (!f) return false;
+    bool ok = fprintf(f, "%d\n", v) > 0;
+    return fclose(f) == 0 && ok;
+}
+
+struct Grove {
+    int was5v = -1, wasFun = -1;
+    bool on = false;
+    bool powerUp() {
+        if (on) return true;
+        if (was5v < 0) was5v = readInt(kGrove5v), wasFun = readInt(kGroveFun);
+        on = writeInt(kGrove5v, 1) && writeInt(kGroveFun, 1);
+        return on;
+    }
+    void restore() {
+        if (!on) return;
+        // Leave it as we found it (the default is off, which saves power).
+        if (wasFun >= 0) writeInt(kGroveFun, wasFun);
+        if (was5v >= 0) writeInt(kGrove5v, was5v);
+        on = false;
+    }
+};
+
+bool i2cRead(int fd, uint16_t reg, uint16_t* out, int n) {
+    // Chunks of <= 128 words, so the keypad (same bus) gets its turn in between.
+    while (n > 0) {
+        int k = std::min(n, 128);
+        uint8_t w[2] = {(uint8_t)(reg >> 8), (uint8_t)reg};
+        uint8_t r[256];
+        i2c_msg m[2] = {{kAddr, 0, 2, w}, {kAddr, I2C_M_RD, (uint16_t)(2 * k), r}};
+        i2c_rdwr_ioctl_data d = {m, 2};
+        if (ioctl(fd, I2C_RDWR, &d) < 0) return false;
+        for (int i = 0; i < k; i++) out[i] = (uint16_t)(r[2 * i] << 8 | r[2 * i + 1]);
+        out += k, reg += k, n -= k;
+    }
+    return true;
+}
+bool i2cWrite(int fd, uint16_t reg, uint16_t v) {
+    uint8_t w[4] = {(uint8_t)(reg >> 8), (uint8_t)reg, (uint8_t)(v >> 8), (uint8_t)v};
+    i2c_msg m = {kAddr, 0, 4, w};
+    i2c_rdwr_ioctl_data d = {&m, 1};
+    return ioctl(fd, I2C_RDWR, &d) >= 0;
+}
+
+void realThermal() {
+    static mlx::Params params;  // ~12 KB
+    Grove grove;
+    std::vector<uint16_t> ee(mlx::kEeWords), frame(mlx::kFrameWords);
+    Thermal th;
+    for (float& v : th.t) v = 0;
+    while (!g_stop) {
+        if (!active()) {
+            grove.restore();
+            if (!nap(0)) break;
+            continue;
+        }
+        setStatus(g_tstat, kSearching, "Thermal: looking on Grove…");
+        if (!grove.powerUp()) {
+            setStatus(g_tstat, kError, "Thermal: can't power the Grove port");
+            if (!nap(3)) break;
+            continue;
+        }
+        if (!nap(0.3)) break;  // let the sensor boot
+        int fd = open("/dev/i2c-1", O_RDWR);
+        if (fd < 0) {
+            setStatus(g_tstat, kError, "Thermal: /dev/i2c-1: %s", strerror(errno));
+            if (!nap(3)) break;
+            continue;
+        }
+        uint16_t ctrl = 0;
+        if (!i2cRead(fd, 0x2400, ee.data(), mlx::kEeWords) || !mlx::extract(ee.data(), params) ||
+            !i2cRead(fd, 0x800D, &ctrl, 1)) {
+            close(fd);
+            setStatus(g_tstat, kSearching, "Thermal: no MLX90640 on Grove");
+            if (!nap(2)) break;
+            continue;
+        }
+        // 4 Hz per subpage, chess pattern, keep the resolution. The control
+        // register is RAM, so this does not touch the sensor's EEPROM.
+        uint16_t want = (uint16_t)((ctrl & ~0x0380) | (3 << 7) | 0x1000);
+        if (want != ctrl) i2cWrite(fd, 0x800D, want);
+        i2cWrite(fd, 0x8000, 0x0030);
+        fprintf(stderr, "zerothermal: MLX90640 ready, %d dead pixels, ctrl %04x\n", params.nBroken, want);
+        setStatus(g_tstat, kRunning, "Thermal: MLX90640");
+        double lastFrame = zc::now(), rateT = lastFrame;
+        int rateN = 0;
+        bool failed = false;
+        while (active()) {
+            uint16_t st = 0;
+            if (!i2cRead(fd, 0x8000, &st, 1)) {
+                failed = true;
+                break;
+            }
+            if (!(st & 0x0008)) {
+                if (zc::now() - lastFrame > 2.0) {
+                    failed = true;
+                    break;
+                }
+                if (!nap(0.02)) break;
+                continue;
+            }
+            if (!i2cRead(fd, 0x0400, frame.data(), mlx::kRamWords) || !i2cRead(fd, 0x800D, &frame[832], 1) ||
+                !i2cWrite(fd, 0x8000, 0x0030)) {
+                failed = true;
+                break;
+            }
+            frame[833] = st & 1;
+            lastFrame = zc::now();
+            float ta = mlx::ta(frame.data(), params);
+            mlx::temperatures(frame.data(), params, 0.95f, ta - 8, th.t);
+            patchBroken(params, th.t);
+            th.ta = ta;
+            rateN++;
+            if (lastFrame - rateT >= 2) {
+                th.hz = (float)(rateN / (lastFrame - rateT));
+                rateT = lastFrame;
+                rateN = 0;
+            }
+            {
+                std::lock_guard<std::mutex> l(g_mu);
+                th.seq = g_thermal.seq + 1;
+                g_thermal = th;
+            }
+            zc::wake();
+            // The next subpage is ~250 ms away; most of that went into the read.
+            if (!nap(0.05)) break;
+        }
+        close(fd);
+        if (failed) {
+            setStatus(g_tstat, kSearching, "Thermal: sensor lost, retrying");
+            grove.restore();  // power-cycle it
+            if (!nap(1)) break;
+        }
+    }
+    grove.restore();
+}
+
+// ---- A010 on a serial port -------------------------------------------------------------------------
+std::string findA010Port() {
+    if (const char* p = getenv("ZT_A010_PORT")) return p;
+    DIR* d = opendir("/dev");
+    if (!d) return "";
+    std::string best;
+    while (dirent* e = readdir(d)) {
+        if (!strncmp(e->d_name, "ttyUSB", 6) || !strncmp(e->d_name, "ttyACM", 6)) {
+            std::string p = std::string("/dev/") + e->d_name;
+            if (best.empty() || p < best) best = p;
+        }
+    }
+    closedir(d);
+    return best;
+}
+
+speed_t baudConst(int b) {
+    switch (b) {
+        case 9600: return B9600;
+        case 57600: return B57600;
+        case 230400: return B230400;
+        case 460800: return B460800;
+        case 921600: return B921600;
+        case 1000000: return B1000000;
+        case 2000000: return B2000000;
+        case 3000000: return B3000000;
+        default: return B115200;
+    }
+}
+
+int openSerial(const std::string& path, int baud) {
+    int fd = open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    termios t{};
+    if (tcgetattr(fd, &t) == 0) {
+        cfmakeraw(&t);
+        cfsetispeed(&t, baudConst(baud));
+        cfsetospeed(&t, baudConst(baud));
+        t.c_cflag |= CLOCAL | CREAD;
+        tcsetattr(fd, TCSANOW, &t);
+    }
+    tcflush(fd, TCIOFLUSH);
+    return fd;
+}
+
+void sendAt(int fd, const char* cmd) {
+    std::string s = std::string(cmd) + "\r";
+    ssize_t r = write(fd, s.data(), s.size());
+    (void)r;
+    tcdrain(fd);
+    usleep(80 * 1000);  // the module wants a moment between commands
+}
+
+void realDepth() {
+    a010::Parser parser;
+    a010::Frame fr;
+    Depth d;
+    while (!g_stop) {
+        if (!active()) {
+            if (!nap(0)) break;
+            continue;
+        }
+        std::string port = findA010Port();
+        if (port.empty()) {
+            setStatus(g_dstat, kSearching, "Depth: plug in the A010 (USB)");
+            if (!nap(2)) break;
+            continue;
+        }
+        bool uart = getenv("ZT_A010_PORT") != nullptr && port.find("ttyUSB") == std::string::npos &&
+                    port.find("ttyACM") == std::string::npos;
+        int baud = 115200;
+        if (const char* b = getenv("ZT_A010_BAUD")) baud = atoi(b);
+        int fd = openSerial(port, baud);
+        if (fd < 0) {
+            setStatus(g_dstat, kError, "Depth: %s: %s", port.c_str(), strerror(errno));
+            if (!nap(3)) break;
+            continue;
+        }
+        setStatus(g_dstat, kSearching, "Depth: starting A010 on %s", port.c_str() + 5);
+        // Stream to USB (or UART) and keep the module's own screen on.
+        sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
+        sendAt(fd, "AT+UNIT=0");
+        // The UART is slow: 25x25 fits 115200 at ~17 fps; USB takes the full 100x100.
+        sendAt(fd, uart && baud < 921600 ? "AT+BINN=4" : uart && baud < 2000000 ? "AT+BINN=2" : "AT+BINN=1");
+        sendAt(fd, "AT+FPS=15");
+        sendAt(fd, "AT+ISP=1");
+        double lastFrame = zc::now(), rateT = lastFrame, kicked = lastFrame;
+        int rateN = 0;
+        uint8_t buf[4096];
+        bool lost = false;
+        while (active()) {
+            pollfd p = {fd, POLLIN, 0};
+            int r = poll(&p, 1, 300);
+            if (r < 0 && errno != EINTR) {
+                lost = true;
+                break;
+            }
+            if (r > 0) {
+                if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    lost = true;
+                    break;
+                }
+                ssize_t n = read(fd, buf, sizeof buf);
+                if (n < 0 && errno != EAGAIN) {
+                    lost = true;
+                    break;
+                }
+                if (n > 0) parser.feed(buf, (size_t)n);
+            }
+            double now = zc::now();
+            if (parser.next(fr)) {
+                d.rows = fr.rows;
+                d.cols = fr.cols;
+                d.mm.resize(fr.px.size());
+                for (size_t i = 0; i < fr.px.size(); i++)
+                    d.mm[i] = a010::valid(fr.px[i]) ? (uint16_t)a010::mm(fr.px[i]) : 0;
+                lastFrame = now;
+                rateN++;
+                if (now - rateT >= 2) {
+                    d.hz = (float)(rateN / (now - rateT));
+                    rateT = now;
+                    rateN = 0;
+                }
+                {
+                    std::lock_guard<std::mutex> l(g_mu);
+                    d.seq = g_depth.seq + 1;
+                    g_depth = d;
+                }
+                setStatus(g_dstat, kRunning, "Depth: A010 %dx%d", d.cols, d.rows);
+                zc::wake();
+            } else if (now - lastFrame > 3 && now - kicked > 3) {
+                // Nothing streaming: ask again (it may have been set to LCD only).
+                kicked = now;
+                setStatus(g_dstat, kSearching, "Depth: no frames from %s", port.c_str() + 5);
+                sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
+                sendAt(fd, "AT+ISP=1");
+            }
+        }
+        close(fd);
+        if (lost) {
+            setStatus(g_dstat, kSearching, "Depth: A010 disconnected");
+            if (!nap(1)) break;
+        }
+    }
+}
+#endif
+
+void thermalMain() {
+#if ZC_DEVICE
+    if (!fake()) return realThermal();
+#endif
+    fakeThermal();
+}
+void depthMain() {
+#if ZC_DEVICE
+    if (!fake()) return realDepth();
+#endif
+    fakeDepth();
+}
+
+}  // namespace
+
+void start() {
+    g_stop = false;
+    g_tthread = std::thread(thermalMain);
+    g_dthread = std::thread(depthMain);
+}
+
+void stop() {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_stop = true;
+    }
+    g_cv.notify_all();
+    if (g_tthread.joinable()) g_tthread.join();
+    if (g_dthread.joinable()) g_dthread.join();
+}
+
+void setActive(bool on) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_active = on;
+    }
+    g_cv.notify_all();
+}
+
+bool thermal(Thermal& have) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (g_thermal.seq == have.seq) return false;
+    have = g_thermal;
+    return true;
+}
+bool depth(Depth& have) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (g_depth.seq == have.seq) return false;
+    have = g_depth;
+    return true;
+}
+Status thermalStatus() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_tstat;
+}
+Status depthStatus() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_dstat;
+}
+
+}  // namespace sensors
