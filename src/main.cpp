@@ -31,7 +31,7 @@ constexpr double kExitHold = 1.0;
 struct Settings {
     int view = kThermalView;
     int palette = view::kIron;
-    bool mirror = false;
+    bool mirror = true;  // the MLX90640 numbers pixels as seen from the front
     view::Align align;
 } cfg;
 
