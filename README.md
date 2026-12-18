@@ -19,6 +19,8 @@ temperatures (in the unit shown, named `-thermal-C.csv` or `-thermal-F.csv`) and
 The MaixSense A010 support is written from Sipeed's protocol description and has not been tried on the
 hardware yet.
 
+A printable mount that holds both sensors on the Cardputer's top edge is in [`hardware/`](hardware/).
+
 Build: `cmake -B build -G Ninja && cmake --build build && ./build/zerothermal` runs the simulator with made-up
 sensors. `tools/build-device.sh` builds the arm64 .deb on a remote Debian trixie host.
 
