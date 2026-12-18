@@ -7,8 +7,9 @@ One printed part, flat on both faces: print it lying on its back face (the face
 the sensors sit on), no supports. It stands on the top edge, held by two LEGO
 Technic pins in the Cardputer's two LEGO holes. The A010 screws on through its two tabs (M2.5 self-tapping, or M2);
 the plate stops under its body, so its screen stays clear whichever face the tabs
-sit on. The Unit Thermal fits on with two more Technic pins in its LEGO holes,
-label side against the plate.
+sit on: they are flush with its screen face, so the body hangs behind the plate,
+lens away from you, screen just above the plate facing you. The Unit Thermal fits
+on with two more Technic pins in its LEGO holes, label side against the plate.
 
     python3 sensor_mount.py            # writes sensor_mount.stl and pin.stl
     python3 sensor_mount.py --check CardputerZero.stl Unit_Thermal.stl A010.stl
@@ -136,10 +137,12 @@ def placed_models(cp0_stl, unit_stl, a010_stl):
     out["Unit Thermal"] = unit  # label face (z 8) on the plate at Z 0 (0.02 gap: touching is not overlap)
 
     a = trimesh.load(a010_stl)
-    # Sipeed's frame: body x -2.1..21.15, y -2.6..32.58, tabs y < -2.6 at z -2..0.
-    # Shown with the tabs flush with the lens face: body standing on the plate,
-    # lens at Z -2 (away from you), screen at Z 8.5 (toward you).
-    a.apply_translation([A010_LEFT + 2.1, A010_BOTTOM + 2.6, 0.0])
+    # Sipeed's frame: body x -2.1..21.15, y -2.6..32.58; the tabs (y < -2.6) and a rim
+    # round the screen are the layer z -2..0, so the tabs are flush with the screen face
+    # (Sipeed's product photo agrees). Turn it round (180 deg about Y): screen face on the
+    # plate's back face at Z 0, facing you; lens face at Z -10.5, facing away.
+    a.apply_transform(trimesh.transformations.rotation_matrix(np.pi, [0, 1, 0]))
+    a.apply_translation([A010_LEFT + 21.15, A010_BOTTOM + 2.6, -2.0 - 0.02])
     out["A010"] = a
     return out
 

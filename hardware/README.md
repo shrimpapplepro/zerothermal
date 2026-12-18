@@ -30,10 +30,10 @@ manufacturers' 3D models (see below), checked for overlaps in software only.
 2. Unit Thermal: press two pins into the counterbored holes on the tall part, then push the unit on
    with its **label side against the mount** (the sensor window then faces away from you) and its
    Grove connector at the bottom. The Grove cable hangs down the back to the Grove port.
-3. A010: stand it on the low part with its tabs down against the mount's back face and fit the two
-   screws through the tabs. The plate stops under its body, so the A010's own screen stays visible.
-   The tabs are flush with one face of the A010: if the lens ends up facing you, turn it round. It
-   then hangs behind the mount instead of standing on it, which also works.
+3. A010: its tabs are flush with its **screen** face. Hold it lens away from you, tabs down, and put
+   the tabs against the mount's back face (the same face the Unit Thermal sits on); fit the two screws
+   through the tabs from that side. The body hangs behind the mount, beside the Unit Thermal, and its
+   screen shows just above the mount, facing you.
 
 ## Where the numbers come from
 
@@ -43,7 +43,8 @@ manufacturers' 3D models (see below), checked for overlaps in software only.
 - Unit Thermal (U016): M5Stack's model, `M5_Hardware/Products/U016_Unit_Thermal/Structures`.
   24 x 32 x 8 mm, LEGO holes 16 mm apart, 12 mm up from the connector end, open on the label side.
 - MaixSense A010: Sipeed's drawing and STEP model (dl.sipeed.com, `MaixSense/MaixSense_A010`).
-  Body 23.25 x 34.68 x 10.5 mm, two tabs at one end with 3 mm holes 17.25 mm apart.
+  Body 23.25 x 34.68 x 10.5 mm, two tabs at one end with 3 mm holes 17.25 mm apart, flush with
+  the screen face (the model's tab layer runs into the rim round the screen; Sipeed's product photo agrees).
 - The CardputerZero's hole measurements were first written up by
   [cardputer-zero-tracker](https://github.com/malonestar/cardputer-zero-tracker) (MIT).
 
