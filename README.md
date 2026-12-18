@@ -7,8 +7,8 @@ A thermal camera and 3D depth camera viewer for the M5Stack CardputerZero.
   with `ZT_A010_PORT=/dev/ttyS0 ZT_A010_BAUD=115200`.
 
 Views: **1** Thermal, **2** Depth, **3** Fused (temperature painted on the depth image), **4** 3D point cloud
-(a heat terrain when there is no depth camera). Press **H** for keys. **S** saves a screenshot plus CSVs of
-temperatures and distances to `~/Pictures/Thermal`.
+(a heat terrain when there is no depth camera). Press **H** for keys; **U** switches between °C and °F. **S** saves a screenshot plus CSVs of
+temperatures (in the unit shown, named `-thermal-C.csv` or `-thermal-F.csv`) and distances to `~/Pictures/Thermal`.
 
 | Thermal | Depth | Fused | 3D |
 | --- | --- | --- | --- |

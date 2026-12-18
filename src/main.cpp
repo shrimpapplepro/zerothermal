@@ -31,6 +31,7 @@ constexpr double kExitHold = 1.0;
 struct Settings {
     int view = kThermalView;
     int palette = view::kIron;
+    bool fahrenheit = false;
     bool mirror = true;  // the MLX90640 numbers pixels as seen from the front
     view::Align align;
 } cfg;
@@ -59,7 +60,8 @@ void saveSettings() {
     std::string p = settingsPath(), tmp = p + ".tmp";
     FILE* o = fopen(tmp.c_str(), "w");
     if (!o) return;
-    fprintf(o, "view=%d\npalette=%d\nmirror=%d\nlens=%d\ndx=%d\ndy=%d\n", cfg.view, cfg.palette, cfg.mirror ? 1 : 0,
+    fprintf(o, "view=%d\npalette=%d\nmirror=%d\nfahrenheit=%d\nlens=%d\ndx=%d\ndy=%d\n", cfg.view, cfg.palette,
+            cfg.mirror ? 1 : 0, cfg.fahrenheit ? 1 : 0,
             cfg.align.lens, (int)lroundf(cfg.align.dx * 1000), (int)lroundf(cfg.align.dy * 1000));
     bool ok = fflush(o) == 0;
     fsync(fileno(o));
@@ -78,6 +80,7 @@ void loadSettings() {
         if (!strcmp(k, "view")) cfg.view = std::min(std::max(v, 0), kViews - 1);
         else if (!strcmp(k, "palette")) cfg.palette = std::min(std::max(v, 0), view::kPalettes - 1);
         else if (!strcmp(k, "mirror")) cfg.mirror = v != 0;
+        else if (!strcmp(k, "fahrenheit")) cfg.fahrenheit = v != 0;
         else if (!strcmp(k, "lens")) cfg.align.lens = v ? 1 : 0;
         else if (!strcmp(k, "dx")) cfg.align.dx = std::min(std::max(v, -300), 300) / 1000.0f;
         else if (!strcmp(k, "dy")) cfg.align.dy = std::min(std::max(v, -300), 300) / 1000.0f;
@@ -110,7 +113,10 @@ void drawToast(zc::Canvas& cv) {
     zc::text(cv, x + 12, y + 3, g_toast, 11, zc::hex(0xEAF2FF), zc::F_UI, a);
 }
 
-void fmtTemp(char* b, size_t n, float t) { snprintf(b, n, "%.1f°", t); }
+// Temperatures are kept in °C everywhere; only what is shown changes.
+float shownTemp(float c) { return cfg.fahrenheit ? c * 9 / 5 + 32 : c; }
+const char* unitName() { return cfg.fahrenheit ? "°F" : "°C"; }
+void fmtTemp(char* b, size_t n, float t) { snprintf(b, n, "%.1f%s", shownTemp(t), unitName()); }
 void fmtDist(char* b, size_t n, float mm) {
     if (mm <= 0) snprintf(b, n, "—");
     else if (mm < 1000) snprintf(b, n, "%.0f cm", mm / 10);
@@ -316,11 +322,13 @@ void drawHelp(zc::Canvas& cv) {
         const char *k, *v;
     };
     const Row left[] = {{"1-4", "Thermal Depth Fused 3D"}, {"Tab", "Next view"}, {"P", "Colours"},
-                        {"L", "Lock range"},            {"Space", "Freeze"},   {"M", "Mirror"}};
+                        {"L", "Lock range"},            {"Space", "Freeze"},   {"M", "Mirror"},
+                        {"U", "°C / °F"}};
     const Row right[] = {{"S", "Snapshot"},  {"V", "Thermal lens"}, {"ZCFX", "Align / turn"},
-                         {"N M", "3D zoom"}, {"H", "Close help"},   {"Esc", "Hold to exit"}};
-    for (int i = 0; i < 6; i++) {
-        float y = 34 + i * 20;
+                         {"N M", "3D zoom"}, {"0", "Reset align"},  {"H", "Close help"},
+                         {"Esc", "Hold to exit"}};
+    for (int i = 0; i < 7; i++) {
+        float y = 32 + i * 18;
         zc::text(cv, 18, y, left[i].k, 10, kKey, zc::F_MONO);
         zc::text(cv, 58, y, left[i].v, 10, kText);
         zc::text(cv, 182, y, right[i].k, 10, kKey, zc::F_MONO);
@@ -353,11 +361,11 @@ void snapshot() {
     std::string base = dir + "/" + stamp;
     bool ok = zc::saveShot((base + ".bmp").c_str());
     if (ok && g_haveTh) {  // the temperatures too, for later
-        FILE* f = fopen((base + "-thermal.csv").c_str(), "w");
+        FILE* f = fopen((base + (cfg.fahrenheit ? "-thermal-F.csv" : "-thermal-C.csv")).c_str(), "w");
         if (f) {
             for (int r = 0; r < mlx::kRows; r++)
                 for (int c = 0; c < mlx::kCols; c++)
-                    fprintf(f, "%.2f%c", g_th.t[r * mlx::kCols + c], c == mlx::kCols - 1 ? '\n' : ',');
+                    fprintf(f, "%.2f%c", shownTemp(g_th.t[r * mlx::kCols + c]), c == mlx::kCols - 1 ? '\n' : ',');
             ok = fclose(f) == 0;
         } else ok = false;
     }
@@ -406,7 +414,14 @@ void handleKey(int k) {
             break;
         case L:
             g_range.locked = !g_range.locked;
-            toast(g_range.locked ? "Range locked %.1f–%.1f°" : "Range: auto", g_range.lo, g_range.hi);
+            if (g_range.locked) {
+                char lo[24], hi[24];
+                fmtTemp(lo, sizeof lo, g_range.lo);
+                fmtTemp(hi, sizeof hi, g_range.hi);
+                toast("Range locked %s – %s", lo, hi);
+            } else {
+                toast("Range: auto");
+            }
             break;
         case SPACE:
             g_frozen = !g_frozen;
@@ -426,6 +441,11 @@ void handleKey(int k) {
             if (turning) g_orbit.zoom = std::max(0.4f, g_orbit.zoom / 1.15f), g_orbit.manual = true;
             break;
         case zc::K::S: snapshot(); break;
+        case U:
+            cfg.fahrenheit = !cfg.fahrenheit;
+            toast("Temperatures in %s", cfg.fahrenheit ? "Fahrenheit" : "Celsius");
+            saveSoon();
+            break;
         case V:
             cfg.align.lens ^= 1;
             toast("Thermal lens %s", view::lensName(cfg.align.lens));
