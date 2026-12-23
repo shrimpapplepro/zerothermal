@@ -74,6 +74,30 @@ The changes:
 
 ![from the side](renders/assembly_side.png)
 
+## A010 on the HAT port instead of USB
+
+The A010's 4-pin UART plug (TX, RX, GND, 5V) can go to the Cardputer's 2x7 HAT socket on the top edge,
+in front of the plate. The app (0.1.3+) looks there when no A010 is on USB: it switches the
+port's 5 V on, finds the module's baud, moves it to 921600 and streams 50x50 at up to 15 fps.
+Set `ZT_A010_BAUD` (for example 2000000 for 100x100) or `ZT_A010_HAT=0` to leave the port alone.
+
+The socket's **back row** (the one nearer the plate), counting from the power-switch end:
+
+| # | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Socket | 5V IN | GND | 5V OUT | SDA | SCL | TX (G14) | RX (G15) |
+| M5 pin | 2 | 4 | 6 | 8 | 10 | 12 | 14 |
+| A010 | **never** | GND | 5V | | | RX | TX |
+
+- Power the Cardputer off before you plug wires into the socket.
+- **Never use 5V IN** (the end next to the power switch): it feeds power *into* the Cardputer.
+- TX goes to RX: the A010's TX wire goes to the socket's RX (G15), and its RX to TX (G14).
+- If you don't know which wire of the lead is which: power the A010 over USB-C and measure
+  against its GND wire. 5V reads about 5 V, and the A010's TX idles at about 3.3 V.
+- M5 rates the port's 5 V output at under 500 mA; Sipeed rates the A010 at 0.5 A at most.
+- The four wires run back under the plate through the notch between the Cardputer pins, then up
+  to the A010's plug.
+
 ## Where the numbers come from
 
 - CardputerZero: M5Stack's model, `M5_Hardware/Products/C154_CardputerZero/Structures`. Two LEGO

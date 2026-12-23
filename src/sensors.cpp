@@ -319,6 +319,46 @@ void realThermal() {
 }
 
 // ---- A010 on a serial port -------------------------------------------------------------------------
+// USB (the BL702 shows up as an FT2232: ttyUSB*) or the HAT port on the top edge: its back row
+// carries 5V OUT (pin 6, switched by ext_5v_out), GND (4), G14 TX (12) and G15 RX (14), which is
+// the mini UART, /dev/ttyS0. The HAT's UART only works while its 5V is on (it powers the level
+// shifter), so the app switches it on, and back to how it found it when done.
+constexpr const char* kHat5v = "/sys/class/leds/ext_5v_out/brightness";
+constexpr const char* kHatUart = "/dev/ttyS0";
+
+struct HatPower {
+    int was = -1;
+    bool on = false;
+    bool powerUp() {
+        if (on) return true;
+        if (was < 0) was = readInt(kHat5v);
+        on = writeInt(kHat5v, 1);
+        return on;
+    }
+    void off() {
+        writeInt(kHat5v, 0);
+        on = false;
+    }
+    void restore() {
+        if (was >= 0) writeInt(kHat5v, was);
+        on = false;
+    }
+};
+
+bool hatAllowed() {
+    const char* e = getenv("ZT_A010_HAT");
+    if (e && !strcmp(e, "0")) return false;
+    return access(kHatUart, R_OK | W_OK) == 0 && access(kHat5v, W_OK) == 0;
+}
+
+int baudCode(int b) {
+    // AT+BAUD=<code>, from Sipeed's AT command table
+    static const int rates[] = {9600, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000, 3000000};
+    for (int i = 0; i < 9; i++)
+        if (rates[i] == b) return i;
+    return -1;
+}
+
 std::string findA010Port() {
     if (const char* p = getenv("ZT_A010_PORT")) return p;
     DIR* d = opendir("/dev");
@@ -371,37 +411,139 @@ void sendAt(int fd, const char* cmd) {
     usleep(80 * 1000);  // the module wants a moment between commands
 }
 
+// Reads for up to `secs`; true once a whole, checksummed frame came through.
+bool waitFrame(int fd, double secs) {
+    a010::Parser p;
+    a010::Frame f;
+    uint8_t buf[2048];
+    double until = zc::now() + secs;
+    while (!g_stop && zc::now() < until) {
+        pollfd pf = {fd, POLLIN, 0};
+        if (poll(&pf, 1, 100) > 0) {
+            ssize_t n = read(fd, buf, sizeof buf);
+            if (n > 0) p.feed(buf, (size_t)n);
+            if (p.next(f)) return true;
+        }
+    }
+    return false;
+}
+
+// The A010 on the HAT UART: power it, find the baud it talks at, move it to `want`.
+// Returns an open fd at `baud`, or -1. The module streams to the UART on its own after
+// power-up; Sipeed's docs don't say whether a baud set with AT+BAUD survives a power cycle,
+// so try `want` first and then the 115200 default.
+int openHatA010(HatPower& hat, int want, int& baud) {
+    hat.off();  // a known state: a fresh boot
+    if (!nap(0.3)) return -1;
+    if (!hat.powerUp()) return -1;
+    if (!nap(2.0)) return -1;  // it boots and starts its ISP (1-2 s)
+    int tries[2] = {want, 115200};
+    for (int i = 0; i < 2; i++) {
+        int b = tries[i];
+        if (i == 1 && b == want) break;
+        int fd = openSerial(kHatUart, b);
+        if (fd < 0) return -1;
+        sendAt(fd, "AT+DISP=5");  // garbage to it if this is the wrong baud, which is harmless
+        sendAt(fd, "AT+ISP=1");
+        if (!waitFrame(fd, 2.5)) {
+            close(fd);
+            continue;
+        }
+        if (b == want) {
+            baud = b;
+            return fd;
+        }
+        // Found at b: switch it to `want` and check it followed.
+        int code = baudCode(want);
+        if (code >= 0) {
+            char cmd[32];
+            snprintf(cmd, sizeof cmd, "AT+BAUD=%d", code);
+            sendAt(fd, cmd);
+            close(fd);
+            int fd2 = openSerial(kHatUart, want);
+            if (fd2 >= 0) {
+                sendAt(fd2, "AT+DISP=5");
+                if (waitFrame(fd2, 2.5)) {
+                    baud = want;
+                    return fd2;
+                }
+                close(fd2);
+            }
+            // It didn't take: start over at the default and stay there.
+            fprintf(stderr, "zerothermal: A010 did not come up at %d baud, using %d\n", want, b);
+            hat.off();
+            if (!nap(0.3) || !hat.powerUp() || !nap(2.0)) return -1;
+            fd = openSerial(kHatUart, b);
+            if (fd < 0) return -1;
+            sendAt(fd, "AT+DISP=5");
+            sendAt(fd, "AT+ISP=1");
+            if (!waitFrame(fd, 2.5)) {
+                close(fd);
+                return -1;
+            }
+        }
+        baud = b;
+        return fd;
+    }
+    return -1;
+}
+
 void realDepth() {
     a010::Parser parser;
     a010::Frame fr;
     Depth d;
+    HatPower hat;
+    // 921600 is a clean divisor of the 400 MHz core clock that drives the mini UART (0.5% off);
+    // 1000000 and 2000000 are exact. Override with ZT_A010_BAUD.
+    int hatWant = 921600;
+    if (const char* b = getenv("ZT_A010_BAUD")) hatWant = atoi(b);
+    double hatRetry = 0;
     while (!g_stop) {
         if (!active()) {
+            hat.restore();
             if (!nap(0)) break;
             continue;
         }
         std::string port = findA010Port();
-        if (port.empty()) {
-            setStatus(g_dstat, kSearching, "Depth: plug in the A010 (USB)");
+        bool viaHat = false;
+        int baud = 115200;
+        int fd = -1;
+        if (!port.empty()) {
+            hat.restore();
+            if (const char* b = getenv("ZT_A010_BAUD")) baud = atoi(b);
+            fd = openSerial(port, baud);
+            if (fd < 0) {
+                setStatus(g_dstat, kError, "Depth: %s: %s", port.c_str(), strerror(errno));
+                if (!nap(3)) break;
+                continue;
+            }
+        } else if (hatAllowed() && zc::now() >= hatRetry) {
+            setStatus(g_dstat, kSearching, "Depth: looking on the HAT port…");
+            fd = openHatA010(hat, hatWant, baud);
+            if (fd < 0) {
+                hat.restore();
+                hatRetry = zc::now() + 10;  // nothing there; don't keep cycling the port's power
+                setStatus(g_dstat, kSearching, "Depth: plug in the A010 (USB or HAT)");
+                if (!nap(2)) break;
+                continue;
+            }
+            viaHat = true;
+            port = kHatUart;
+        } else {
+            setStatus(g_dstat, kSearching, "Depth: plug in the A010 (USB or HAT)");
             if (!nap(2)) break;
             continue;
         }
-        bool uart = getenv("ZT_A010_PORT") != nullptr && port.find("ttyUSB") == std::string::npos &&
-                    port.find("ttyACM") == std::string::npos;
-        int baud = 115200;
-        if (const char* b = getenv("ZT_A010_BAUD")) baud = atoi(b);
-        int fd = openSerial(port, baud);
-        if (fd < 0) {
-            setStatus(g_dstat, kError, "Depth: %s: %s", port.c_str(), strerror(errno));
-            if (!nap(3)) break;
-            continue;
-        }
+        bool uart = viaHat || (getenv("ZT_A010_PORT") != nullptr && port.find("ttyUSB") == std::string::npos &&
+                               port.find("ttyACM") == std::string::npos);
         setStatus(g_dstat, kSearching, "Depth: starting A010 on %s", port.c_str() + 5);
+        if (uart) fprintf(stderr, "zerothermal: A010 on %s at %d baud\n", port.c_str(), baud);
         // Stream to USB (or UART) and keep the module's own screen on.
         sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
         sendAt(fd, "AT+UNIT=0");
-        // The UART is slow: 25x25 fits 115200 at ~17 fps; USB takes the full 100x100.
-        sendAt(fd, uart && baud < 921600 ? "AT+BINN=4" : uart && baud < 2000000 ? "AT+BINN=2" : "AT+BINN=1");
+        // A frame is ~rows*cols+22 bytes, 10 bits each on the wire. USB takes the full 100x100;
+        // a UART gets the finest binning that fits 15 fps: 100x100 needs ~1.5 Mbaud, 50x50 ~380k.
+        sendAt(fd, !uart || baud >= 2000000 ? "AT+BINN=1" : baud >= 460800 ? "AT+BINN=2" : "AT+BINN=4");
         sendAt(fd, "AT+FPS=15");
         sendAt(fd, "AT+ISP=1");
         double lastFrame = zc::now(), rateT = lastFrame, kicked = lastFrame;
@@ -446,7 +588,8 @@ void realDepth() {
                     d.seq = g_depth.seq + 1;
                     g_depth = d;
                 }
-                setStatus(g_dstat, kRunning, "Depth: A010 %dx%d", d.cols, d.rows);
+                setStatus(g_dstat, kRunning, viaHat ? "Depth: A010 %dx%d (HAT)" : "Depth: A010 %dx%d", d.cols,
+                          d.rows);
                 zc::wake();
             } else if (now - lastFrame > 3 && now - kicked > 3) {
                 // Nothing streaming: ask again (it may have been set to LCD only).
@@ -454,6 +597,8 @@ void realDepth() {
                 setStatus(g_dstat, kSearching, "Depth: no frames from %s", port.c_str() + 5);
                 sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
                 sendAt(fd, "AT+ISP=1");
+                if (viaHat && now - lastFrame > 10) lost = true;  // power-cycle and renegotiate
+                if (lost) break;
             }
         }
         close(fd);
@@ -462,6 +607,7 @@ void realDepth() {
             if (!nap(1)) break;
         }
     }
+    hat.restore();
 }
 #endif
 

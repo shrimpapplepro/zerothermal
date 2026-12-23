@@ -127,6 +127,9 @@ PLATE_X1 = UNIT_LEFT + UNIT_W
 BASE_TOP = 9.6                           # covers the CP0 pin sockets (8.4 deep); under
                                          # the A010 it stops below its screen window
 EAR_POST_TOP = EAR_Y + 4.5
+# For the A010 on the HAT port (UART + 5V on the socket in front of the plate, its plug at the
+# back): a notch under the plate, between the Cardputer pins, so 4 wires pass under it.
+WIRE_NOTCH = (-3.5, 3.5, 3.5)            # X from, X to, height
 A010_BODY_X = (A_X0 + A_OX, A_X1 + A_OX)
 
 
@@ -254,6 +257,8 @@ def mount():
     m = box(PLATE_X0, 0, 0, PLATE_X1, BASE_TOP, PLATE_T)
     m += box(PLATE_X0, 0, 0, A010_BODY_X[0], EAR_POST_TOP, PLATE_T)        # left ear post
     m += box(A010_BODY_X[1], 0, 0, PLATE_X1, UNIT_PLATE_TOP, PLATE_T)      # right ear + Unit Thermal
+    # wire notch, open underneath, front to back
+    m -= box(WIRE_NOTCH[0], -1, -1, WIRE_NOTCH[1], WIRE_NOTCH[2], PLATE_T + 1)
     # Technic pin sockets into the Cardputer (from below), counterbored at the edge
     for x in CP0_PIN_X:
         m -= cyl_y(PIN_HOLE, -1, 8.4, x, CP0_PIN_Z)

@@ -2,7 +2,7 @@
 #   Simulator (macOS/Linux, SDL2):  cmake -B build -G Ninja && cmake --build build && ./build/zerothermal
 #   Device (arm64 Debian trixie):   cmake -B build-dev -G Ninja -DZC_DEVICE=ON
 cmake_minimum_required(VERSION 3.20)
-project(zerothermal VERSION 0.1.2 LANGUAGES C CXX)
+project(zerothermal VERSION 0.1.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
