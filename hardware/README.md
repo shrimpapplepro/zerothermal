@@ -44,7 +44,7 @@ The changes:
 
 ## Print
 
-- PLA or PETG, 0.2 mm layers (0.12 for the case if you want the snap ribs crisp), 3 walls.
+- PLA or PETG, 0.2 mm layers, 3 walls.
 - **Plate**: lay it on its back face, the flat face the sensors sit against. No supports.
 - **Case**: lay it on its **screen face**, the face the ears are flush with. No supports: the
   port openings and the button slots bridge, and the button bumps are chamfered underneath.
@@ -60,6 +60,12 @@ The changes:
    the lip, then the main board on top of it, then the sensor board folded over on its ribbon.
    Put the original lid back in its recess; it holds the stack in. Use a few dots of glue or
    thin double-sided tape if it doesn't stay.
+
+   The screen hangs off the main board by a short, thin flex at the button end, so handle the
+   two as one piece. To take them out again, don't pull on the board: lift the lid and the
+   sensor board away, then push the screen out from the front with a thumb, flat on its dark
+   area (not on the strip of bare glass at the button end), so the screen and the board come
+   out together.
 2. Press two pins into the two holes underneath the plate, then press the plate onto the
    Cardputer's top edge: the pins go into its two LEGO holes.
 3. **Unit Thermal**: two pins in the right-hand holes of the tall part. Push the unit on with its
