@@ -22,7 +22,8 @@ Needs: pip install manifold3d trimesh numpy
 Mount frame (mm): X across the Cardputer (0 = between its LEGO holes), Y up (0 = top
 edge), Z toward you (0 = the Cardputer's back face).
 Case frame: Sipeed's own model frame, so the two can be compared directly: X across,
-Y from the old tab end (0) to the USB end (32.55), Z from the screen face (-2) to the
+Y from the old tab end (0) to the USB end (32.55), Z from Sipeed's screen face (-2; ours
+has a 0.4 lip in front of it, so -2.4) to the
 lid face (8.5).
 """
 import sys
@@ -57,22 +58,27 @@ UNIT_PIN_DY = 12.03
 # Outside 23.25 x 34.65 x 10.5, corners R2.5, 0.5 chamfer on both faces (ours: 0.25 on the lid face).
 A_X0, A_X1 = -2.1, 21.15
 A_Y0, A_Y1 = -2.1, 32.55
-A_Z0, A_Z1 = -2.0, 8.5
+SIP_FACE = -2.0                          # Sipeed's screen face
+LIP_T = 0.4                              # ours adds a lip in front of it (see the screen below)
+A_Z0, A_Z1 = SIP_FACE - LIP_T, 8.5
 A_R = 2.5
 A_CHAMFER = 0.5                          # screen face
 A_CHAMFER_LID = 0.25                     # lid face: Sipeed's 0.5 leaves a 0.3 wall round the lid on FDM
-# Screen face: a 2 mm rim the LCD sits against, window 17.65 x 31.05.
-WIN = (0.6, -0.3, 18.25, 30.75)
-RIM_T = 2.0                              # Z -2 .. 0
+# Screen: a 1.14in 135x240 panel, N114-2413THBIG01; modules like it are 17.6 x 31.0 x 1.56.
+# Sipeed's case has a 2 mm deep window of 17.65 x 31.05 for it, 0.05 bigger, and the
+# room behind is only 30.75 long: their screen is pressed in from the front. Ours goes
+# in from the back into a pocket with clearance and rests on a 0.4 mm lip, so it can't
+# fall out of the front and sits at the same height as in Sipeed's case (front at Z -2).
+WIN = (0.6, -0.3, 18.25, 30.75)          # Sipeed's window
+LCD_W, LCD_L = 17.6, 31.0
+LCD_CLEAR = 0.2                          # per side
+LIP = 0.5                                # the lip covers this much of the panel's edge (border is ~1.4)
 # Inside: boards and LCD, Z 0 .. 7.5; then a 1 mm recess the lid sits in.
 CAV = (-0.15, -0.15, 19.2, 30.6)
 CAV_TOP = 7.5
 LID = (-1.15, -1.15, 20.2, 31.6)
-# Snap ribs on both end walls (hold the main board down): X 5.45..13.6, Z 5.55..6.75,
-# 0.6 deep in resin. PLA end walls flex less, so ours are shallower.
-RIB_X = (5.45, 13.6)
-RIB_Z = (5.55, 6.75)
-RIB_D = 0.45                             # from our wall, so 0.35 past where Sipeed's wall is
+# Sipeed's end walls also carry snap ribs (X 5.45..13.6, Z 5.55..6.75, 0.6 deep). Ours
+# has none: the screen has to pass them on the way in. The lid holds the stack down.
 # USB end wall (Y 30.6..32.55): USB-C slot X 0.44..9.72 Z 0.94..4.48 (round ends);
 # 4-pin UART opening X 11.4..19.1 Z 0..4.2.
 USB = (0.44, 0.94, 9.72, 4.48)
@@ -89,8 +95,8 @@ BTN_BUMP = 1.0                           # sticks out past the wall, like Sipeed
 LED = (12.68, 1.95, 2.0)
 
 # FDM clearances (Sipeed's case is resin; ours prints a little tight)
-CLEAR = 0.1                              # inside walls, per side
-LID_CLEAR = 0.15                         # lid recess, per side
+CLEAR = 0.2                              # inside walls, per side
+LID_CLEAR = 0.2                          # lid recess, per side
 PORT_CLEAR = 0.2                         # USB / UART openings, per side
 
 # Ears: Technic holes 32 mm apart (4 LEGO units), centred on the case, 4 up from the
@@ -103,7 +109,7 @@ A_CX = (A_X0 + A_X1) / 2                 # 9.525
 
 # --------------------------------------------------------------- layout (mount frame)
 # A010 upright, screen toward you on the plate's back face, USB end down.
-# Case -> mount: X = x + A_OX, Y = A_OY - y, Z = -2 - z (screen face at Z 0).
+# Case -> mount: X = x + A_OX, Y = A_OY - y, Z = A_Z0 - z (screen face at Z 0).
 A010_CX = -16.0                          # ear holes at X -32 and 0
 A010_BOTTOM = 8.0                        # USB end; the window starts 1.8 above it
 A_OX = A010_CX - A_CX
@@ -148,6 +154,20 @@ def rrect(x0, y0, x1, y1, r, z0, z1):
 
 
 # --------------------------------------------------------------- A010 case (case frame)
+def lcd_pocket():
+    """The pocket the panel sits in, centred on Sipeed's window, with clearance."""
+    cx, cy = (WIN[0] + WIN[2]) / 2, (WIN[1] + WIN[3]) / 2
+    hw, hl = LCD_W / 2 + LCD_CLEAR, LCD_L / 2 + LCD_CLEAR
+    return cx - hw, cy - hl, cx + hw, cy + hl
+
+
+def cavity():
+    """Sipeed's board room plus clearance, made long enough for the panel to come in from the back."""
+    lx0, ly0, lx1, ly1 = lcd_pocket()
+    return (min(CAV[0] - CLEAR, lx0), min(CAV[1] - CLEAR, ly0),
+            max(CAV[2] + CLEAR, lx1), max(CAV[3] + CLEAR, ly1))
+
+
 def a010_case():
     c, cl = A_CHAMFER, A_CHAMFER_LID
     body = Manifold.batch_hull([
@@ -167,21 +187,16 @@ def a010_case():
         body += ear
 
     m = body
-    # screen window through the rim
-    m -= box(WIN[0], WIN[1], A_Z0 - 1, WIN[2], WIN[3], 0.01)
-    # board cavity, then the lid recess
-    m -= box(CAV[0] - CLEAR, CAV[1] - CLEAR, 0, CAV[2] + CLEAR, CAV[3] + CLEAR, CAV_TOP + 0.01)
-    m -= box(LID[0] - LID_CLEAR, LID[1] - LID_CLEAR, CAV_TOP, LID[2] + LID_CLEAR, LID[3] + LID_CLEAR, A_Z1 + 1)
-    # snap ribs on the end walls: flat underneath, ramp up toward the lid
-    for y_wall, inward in ((CAV[1] - CLEAR, 1), (CAV[3] + CLEAR, -1)):
-        z0, z1 = RIB_Z
-        pts = []
-        for x in RIB_X:
-            pts += [(x, y_wall, z0), (x, y_wall + inward * RIB_D, z0), (x, y_wall + inward * RIB_D, z0 + 0.3),
-                    (x, y_wall, z1)]
-        # a thin sliver into the wall, so the rib fuses with it
-        pts += [(x, y_wall - inward * 0.2, z) for x in RIB_X for z in (z0, z1)]
-        m += Manifold.hull_points(pts)
+    # screen: the opening in the lip, then the pocket the panel sits in
+    lx0, ly0, lx1, ly1 = lcd_pocket()
+    m -= box(lx0 + LCD_CLEAR + LIP, ly0 + LCD_CLEAR + LIP, A_Z0 - 1,
+             lx1 - LCD_CLEAR - LIP, ly1 - LCD_CLEAR - LIP, SIP_FACE + 0.01)
+    m -= box(lx0, ly0, SIP_FACE, lx1, ly1, 0.01)
+    # board cavity, long enough for the panel to pass, then the lid recess
+    cx0, cy0, cx1, cy1 = cavity()
+    m -= box(cx0, cy0, 0, cx1, cy1, CAV_TOP + 0.01)
+    m -= box(min(LID[0] - LID_CLEAR, cx0), min(LID[1] - LID_CLEAR, cy0), CAV_TOP,
+             max(LID[2] + LID_CLEAR, cx1), max(LID[3] + LID_CLEAR, cy1), A_Z1 + 1)
     # USB-C slot (round ends) and UART opening in the USB end wall
     x0, z0, x1, z1 = USB[0] - PORT_CLEAR, USB[1] - PORT_CLEAR, USB[2] + PORT_CLEAR, USB[3] + PORT_CLEAR
     r = (z1 - z0) / 2
@@ -194,21 +209,17 @@ def a010_case():
     by0, by1 = BTN_Y
     bz0, bz1 = BTN_Z
     s = BTN_SLOT
-    for inner, outer in ((CAV[2] + CLEAR, A_X1), (CAV[0] - CLEAR, A_X0)):
+    for inner, outer in ((cx1, A_X1), (cx0, A_X0)):
         lo, hi = min(inner, outer), max(inner, outer)
         cut = box(lo - 0.5, by0 - s, bz0, hi + 0.5, by0, bz1 + s)
         cut += box(lo - 0.5, by1, bz0, hi + 0.5, by1 + s, bz1 + s)
         cut += box(lo - 0.5, by0 - s, bz1, hi + 0.5, by1 + s, bz1 + s)
         m -= cut
-        # thin the tongue from outside so PLA flexes; inner face stays where Sipeed's was
+        # thin the tongue from outside so PLA flexes; its inner face is the cavity wall
         sgn = 1 if outer > inner else -1
-        t_out = (CAV[2] if sgn > 0 else CAV[0]) + sgn * BTN_T
+        t_out = inner + sgn * BTN_T
         t_lo, t_hi = sorted((t_out, outer + sgn * 0.5))
         m -= box(t_lo, by0, bz0 + 1.0, t_hi, by1, bz1 + 0.01)
-        if sgn > 0:
-            m += box(CAV[2], by0, bz0 + 1.0, CAV[2] + CLEAR + 0.01, by1, bz1)   # back to Sipeed's inner face
-        else:
-            m += box(CAV[0] - CLEAR - 0.01, by0, bz0 + 1.0, CAV[0], by1, bz1)
         # the bump you press, near the free end, chamfered underneath (no overhang)
         tip = outer + sgn * BTN_BUMP
         bz_top, bz_bot = bz1 - 0.3, bz1 - 2.6
@@ -218,7 +229,7 @@ def a010_case():
                     (tip, y, bz_bot), (tip, y, bz_top)]
         m += Manifold.hull_points(pts)
     # LED hole, right wall
-    m -= cyl_x(LED[2], CAV[2], A_X1 + 1, LED[0], LED[1])
+    m -= cyl_x(LED[2], cx1 - 0.1, A_X1 + 1, LED[0], LED[1])
     # Technic holes through the ears, counterbored on both faces like a LEGO beam
     for sx in (-1, 1):
         hx = A_CX + sx * EAR_DX
@@ -230,12 +241,12 @@ def a010_case():
 
 def case_to_mount(m):
     """Case frame -> mount frame: turned over (180 deg about X), screen face at Z 0."""
-    return m.rotate([180, 0, 0]).translate([A_OX, A_OY, -2.0])
+    return m.rotate([180, 0, 0]).translate([A_OX, A_OY, A_Z0])
 
 
 def case_to_mount_np(p):
     p = np.asarray(p, float)
-    return np.c_[p[:, 0] + A_OX, A_OY - p[:, 1], -2.0 - p[:, 2]]
+    return np.c_[p[:, 0] + A_OX, A_OY - p[:, 1], A_Z0 - p[:, 2]]
 
 
 # --------------------------------------------------------------- plate (mount frame)
@@ -274,7 +285,7 @@ def pin():
 def usb_plug():
     """Room a straight USB-C plug needs, mount frame: 12.5 x 7 overmold, 30 long down from the port."""
     cx = (USB[0] + USB[2]) / 2 + A_OX
-    cz = -2.0 - (USB[1] + USB[3]) / 2
+    cz = A_Z0 - (USB[1] + USB[3]) / 2
     return box(cx - 6.25, A010_BOTTOM - 30, cz - 3.5, cx + 6.25, A010_BOTTOM - 0.05, cz + 3.5)
 
 
@@ -344,8 +355,16 @@ def check(parts, models):
     ours = parts["case_raw"]
     intr = (room ^ ours)
     vol = to_trimesh(intr).volume if not intr.is_empty() else 0.0
-    print(f"  A010 case inside Sipeed's board room: {vol:.2f} mm3 (0 expected: our snap ribs are shallower"
-          f" than Sipeed's, the tongues' inner faces sit where Sipeed's do)")
+    print(f"  A010 case inside Sipeed's board room: {vol:.2f} mm3 (0 expected)")
+    ok = ok and vol < 0.01
+    # and the panel must be able to come in from the back: its outline swept from the lid
+    # face down to the lip must not touch the case
+    cx, cy = (WIN[0] + WIN[2]) / 2, (WIN[1] + WIN[3]) / 2
+    panel = box(cx - LCD_W / 2, cy - LCD_L / 2, SIP_FACE, cx + LCD_W / 2, cy + LCD_L / 2, A_Z1 + 1)
+    hit = ours ^ panel
+    hv = to_trimesh(hit).volume if not hit.is_empty() else 0.0
+    print(f"  screen panel's way in from the back: {hv:.2f} mm3 in the way (0 expected)")
+    ok = ok and hv < 0.01
     return ok
 
 

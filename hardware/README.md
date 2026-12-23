@@ -13,7 +13,7 @@ the app's depth image were both upside down.
 | File | What |
 | --- | --- |
 | `sensor_mount.stl` | the plate (66.5 x 18.5 x 7.6 mm) |
-| `a010_case.stl` | the new A010 case (40 x 34.6 x 10.5 mm with its ears) |
+| `a010_case.stl` | the new A010 case (40 x 34.6 x 10.9 mm with its ears) |
 | `pin.stl` | a printable LEGO Technic pin, if you have no real ones (print 6, standing up) |
 | `sensor_mount.py` | the parametric source; every size is a constant at the top |
 
@@ -22,10 +22,10 @@ the app's depth image were both upside down.
 
 ## The A010 case
 
-It has the same inside as Sipeed's resin case: the screen rim, the board cavity, the lid
-recess, the snap ribs on the end walls, the USB-C and UART openings, the two side buttons and
-the small hole in the right wall. You move the boards and the original lid over from the old
-case. The changes:
+It is built around the inside of Sipeed's resin case: the board cavity, the lid recess, the
+USB-C and UART openings, the two side buttons and the small hole in the right wall. Everything
+sits at the same height as in Sipeed's case, so you move the boards and the original lid over.
+The changes:
 
 - **Ears**: two Technic holes 32 mm apart (4 LEGO units) at the USB end, through 8 mm of ear
   flush with the screen face. The case fits real LEGO Technic beams too.
@@ -33,9 +33,14 @@ case. The changes:
 - **Side buttons** stand up from the screen end. Sipeed's hang from the lid end, which an FDM
   printer can't print, because the free end would start in mid-air. The tongue is also
   thinned to 1.15 mm so PLA can flex.
-- **FDM clearances**: 0.1 mm per side on the board cavity, 0.15 on the lid recess, 0.2 on the
-  ports. The snap ribs are shallower (0.35 mm past Sipeed's wall, against 0.6) because PLA
-  walls flex less than resin.
+- **Screen from the back**: Sipeed's case takes the 17.6 x 31.0 mm screen in from the front,
+  as a press fit in a window only 0.05 mm bigger; the room behind it is shorter than the screen.
+  An FDM print can't hold that fit (the first try was too tight). Here the screen drops in from
+  the back into a pocket with 0.2 mm per side and rests on a 0.4 mm lip at the front, which
+  covers 0.5 mm of its dark border. The case is 0.4 mm deeper for the lip.
+- **No snap ribs**: Sipeed's end walls have ribs that would block the screen on its way in. The
+  lid holds the stack down.
+- **FDM clearances**: 0.2 mm per side on the board cavity, the lid recess and the ports.
 
 ## Print
 
@@ -51,11 +56,10 @@ case. The changes:
 
 ## Assemble
 
-1. Move the A010 over. Put the boards in the new case the way they came out of the old one:
-   screen against the rim, main board pressed down under the two snap ribs, and the sensor
-   board folded over on its ribbon, under the lid. Put the original lid back in its recess. It
-   was held in the old case, so use a few dots of glue or thin double-sided tape if it doesn't
-   stay.
+1. Move the A010 over. Everything goes in from the lid side: the screen first, face down onto
+   the lip, then the main board on top of it, then the sensor board folded over on its ribbon.
+   Put the original lid back in its recess; it holds the stack in. Use a few dots of glue or
+   thin double-sided tape if it doesn't stay.
 2. Press two pins into the two holes underneath the plate, then press the plate onto the
    Cardputer's top edge: the pins go into its two LEGO holes.
 3. **Unit Thermal**: two pins in the right-hand holes of the tall part. Push the unit on with its
@@ -89,4 +93,5 @@ To check a change against the models: download the three models, convert Sipeed'
     python3 sensor_mount.py --check CardputerZero.stl Unit_Thermal.stl A010_frame.stl
 
 It reports any overlap between the printed parts, the Cardputer, the Unit Thermal and a USB-C
-plug, and whether the new case reaches into the room the A010's boards had in Sipeed's case.
+plug, whether the new case reaches into the room the A010's boards had in Sipeed's case, and
+whether the screen can come in from the back.
