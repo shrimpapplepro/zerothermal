@@ -16,8 +16,13 @@ temperatures (in the unit shown, named `-thermal-C.csv` or `-thermal-F.csv`) and
 
 (Simulator screenshots with made-up sensors.)
 
-The MaixSense A010 support is written from Sipeed's protocol description and has not been tried on the
-hardware yet.
+**D** pauses the A010's own screen. Drawing on it is what holds the module to about 10 Hz; with it paused the
+depth image runs at about 20 Hz. The screen stays lit with its last picture: the module has no command to turn
+the light off. On exit the app stops the module's infrared light and streaming; unplug it to turn it off fully,
+because the Cardputer's USB 5 V is always on.
+
+The A010's USB stream stalls now and then (`urb stopped: -32` in the kernel log). The app pings the module every
+second, which is reported to help, and reopens the port after half a second without a frame.
 
 A printable mount that holds both sensors on the Cardputer's top edge is in [`hardware/`](hardware/).
 

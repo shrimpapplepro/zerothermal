@@ -40,6 +40,9 @@ void start();
 void stop();
 // Sensors idle (and the Grove port is powered down) while not active.
 void setActive(bool on);
+// Pause the A010's own little screen: the module then sends about twice the frames. (It has no
+// command to turn the light off; the last picture stays up.)
+void setModuleScreen(bool on);
 
 // Copy the newest frame if it is newer than `have.seq`.
 bool thermal(Thermal& have);

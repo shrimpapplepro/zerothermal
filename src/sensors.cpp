@@ -35,6 +35,7 @@ namespace {
 std::mutex g_mu;
 std::condition_variable g_cv;
 bool g_stop = false, g_active = true;
+std::atomic<bool> g_moduleScreen{true};  // the A010's own LCD
 Thermal g_thermal;
 Depth g_depth;
 Status g_tstat, g_dstat;
@@ -498,13 +499,21 @@ void realDepth() {
     int hatWant = 921600;
     if (const char* b = getenv("ZT_A010_BAUD")) hatWant = atoi(b);
     double hatRetry = 0;
+    // Ask the module something every so often: people report its USB stream stalls less that way.
+    double pingEvery = 1.0;
+    if (const char* v = getenv("ZT_A010_PING")) pingEvery = atof(v);  // seconds, 0 = never
+    bool screen = true;   // what the module was last told
+    bool resume = false;  // reopening after a USB stall: it is still set up and streaming
+    int stalls = 0;
     while (!g_stop) {
         if (!active()) {
+            resume = false;
             hat.restore();
             if (!nap(0)) break;
             continue;
         }
         std::string port = findA010Port();
+        if (port.empty()) resume = false;
         bool viaHat = false;
         int baud = 115200;
         int fd = -1;
@@ -536,23 +545,36 @@ void realDepth() {
         }
         bool uart = viaHat || (getenv("ZT_A010_PORT") != nullptr && port.find("ttyUSB") == std::string::npos &&
                                port.find("ttyACM") == std::string::npos);
-        setStatus(g_dstat, kSearching, "Depth: starting A010 on %s", port.c_str() + 5);
-        if (uart) fprintf(stderr, "zerothermal: A010 on %s at %d baud\n", port.c_str(), baud);
-        // Stream to USB (or UART) and keep the module's own screen on.
-        sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
-        sendAt(fd, "AT+UNIT=0");
-        // A frame is ~rows*cols+22 bytes, 10 bits each on the wire. USB takes the full 100x100;
-        // a UART gets the finest binning that fits 15 fps: 100x100 needs ~1.5 Mbaud, 50x50 ~380k.
-        sendAt(fd, !uart || baud >= 2000000 ? "AT+BINN=1" : baud >= 460800 ? "AT+BINN=2" : "AT+BINN=4");
-        sendAt(fd, "AT+FPS=15");
-        sendAt(fd, "AT+ISP=1");
-        double lastFrame = zc::now(), rateT = lastFrame, kicked = lastFrame;
+        // Stream to USB (or UART), with the module's own screen running or paused (its light stays
+        // on). Drawing on it halves the frame rate: ~10 Hz with the screen, ~20 Hz without.
+        auto disp = [uart](bool on) {
+            return uart ? (on ? "AT+DISP=5" : "AT+DISP=4") : (on ? "AT+DISP=3" : "AT+DISP=2");
+        };
+        if (!resume) {
+            setStatus(g_dstat, kSearching, "Depth: starting A010 on %s", port.c_str() + 5);
+            if (uart) fprintf(stderr, "zerothermal: A010 on %s at %d baud\n", port.c_str(), baud);
+            screen = g_moduleScreen;
+            sendAt(fd, disp(screen));
+            sendAt(fd, "AT+UNIT=0");
+            // A frame is ~rows*cols+22 bytes, 10 bits each on the wire. USB takes the full 100x100;
+            // a UART gets the finest binning that fits 15 fps: 100x100 needs ~1.5 Mbaud, 50x50 ~380k.
+            sendAt(fd, !uart || baud >= 2000000 ? "AT+BINN=1" : baud >= 460800 ? "AT+BINN=2" : "AT+BINN=4");
+            sendAt(fd, "AT+FPS=15");
+            sendAt(fd, "AT+ISP=1");
+        }
+        parser = a010::Parser();
+        const double opened = zc::now();
+        double lastFrame = opened, rateT = opened, kicked = opened, pinged = opened;
         int rateN = 0;
         uint8_t buf[4096];
-        bool lost = false;
+        bool lost = false, stalled = false;
         while (active()) {
+            if (screen != g_moduleScreen) {
+                screen = g_moduleScreen;
+                sendAt(fd, disp(screen));
+            }
             pollfd p = {fd, POLLIN, 0};
-            int r = poll(&p, 1, 300);
+            int r = poll(&p, 1, 100);
             if (r < 0 && errno != EINTR) {
                 lost = true;
                 break;
@@ -570,6 +592,11 @@ void realDepth() {
                 if (n > 0) parser.feed(buf, (size_t)n);
             }
             double now = zc::now();
+            if (!uart && pingEvery > 0 && now - pinged >= pingEvery) {
+                pinged = now;
+                ssize_t w = write(fd, "AT+ISP?\r", 8);
+                (void)w;
+            }
             if (parser.next(fr)) {
                 d.rows = fr.rows;
                 d.cols = fr.cols;
@@ -591,17 +618,36 @@ void realDepth() {
                 setStatus(g_dstat, kRunning, viaHat ? "Depth: A010 %dx%d (HAT)" : "Depth: A010 %dx%d", d.cols,
                           d.rows);
                 zc::wake();
+            } else if (!viaHat && now - lastFrame > (lastFrame > opened ? 0.5 : resume ? 1.5 : 6.0)) {
+                // The module now and then stalls its USB endpoint ("urb stopped: -32" in the kernel
+                // log). Linux then stops reading the port until it is opened again, so do that.
+                stalled = true;
+                resume = lastFrame > opened;  // else reopening alone didn't do it: set it up again
+                break;
             } else if (now - lastFrame > 3 && now - kicked > 3) {
                 // Nothing streaming: ask again (it may have been set to LCD only).
                 kicked = now;
                 setStatus(g_dstat, kSearching, "Depth: no frames from %s", port.c_str() + 5);
-                sendAt(fd, uart ? "AT+DISP=5" : "AT+DISP=3");
+                sendAt(fd, disp(screen));
                 sendAt(fd, "AT+ISP=1");
                 if (viaHat && now - lastFrame > 10) lost = true;  // power-cycle and renegotiate
                 if (lost) break;
             }
         }
+        if (!lost && !active()) {
+            // Leaving: stop the module's infrared light and its streaming, or it runs on and drains
+            // the battery. (The Cardputer's USB 5 V is always on, so its screen light stays lit.)
+            sendAt(fd, "AT+ISP=0");
+            sendAt(fd, "AT+DISP=0");
+        }
         close(fd);
+        if (stalled) {
+            fprintf(stderr, "zerothermal: A010 USB stall %d, reopening %s%s\n", ++stalls, port.c_str(),
+                    resume ? "" : " and setting it up again");
+            if (!resume) setStatus(g_dstat, kSearching, "Depth: reconnecting to the A010");
+        } else {
+            resume = false;
+        }
         if (lost) {
             setStatus(g_dstat, kSearching, "Depth: A010 disconnected");
             if (!nap(1)) break;
@@ -641,6 +687,8 @@ void stop() {
     if (g_tthread.joinable()) g_tthread.join();
     if (g_dthread.joinable()) g_dthread.join();
 }
+
+void setModuleScreen(bool on) { g_moduleScreen = on; }
 
 void setActive(bool on) {
     {

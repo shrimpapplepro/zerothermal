@@ -33,6 +33,7 @@ struct Settings {
     int palette = view::kIron;
     bool fahrenheit = false;
     bool mirror = true;  // the MLX90640 numbers pixels as seen from the front
+    bool moduleScreen = true;  // the A010's own LCD
     view::Align align;
 } cfg;
 
@@ -60,9 +61,10 @@ void saveSettings() {
     std::string p = settingsPath(), tmp = p + ".tmp";
     FILE* o = fopen(tmp.c_str(), "w");
     if (!o) return;
-    fprintf(o, "view=%d\npalette=%d\nmirror=%d\nfahrenheit=%d\nlens=%d\ndx=%d\ndy=%d\n", cfg.view, cfg.palette,
+    fprintf(o, "view=%d\npalette=%d\nmirror=%d\nfahrenheit=%d\nlens=%d\ndx=%d\ndy=%d\nscreen=%d\n", cfg.view, cfg.palette,
             cfg.mirror ? 1 : 0, cfg.fahrenheit ? 1 : 0,
-            cfg.align.lens, (int)lroundf(cfg.align.dx * 1000), (int)lroundf(cfg.align.dy * 1000));
+            cfg.align.lens, (int)lroundf(cfg.align.dx * 1000), (int)lroundf(cfg.align.dy * 1000),
+            cfg.moduleScreen ? 1 : 0);
     bool ok = fflush(o) == 0;
     fsync(fileno(o));
     fclose(o);
@@ -82,6 +84,7 @@ void loadSettings() {
         else if (!strcmp(k, "mirror")) cfg.mirror = v != 0;
         else if (!strcmp(k, "fahrenheit")) cfg.fahrenheit = v != 0;
         else if (!strcmp(k, "lens")) cfg.align.lens = v ? 1 : 0;
+        else if (!strcmp(k, "screen")) cfg.moduleScreen = v != 0;
         else if (!strcmp(k, "dx")) cfg.align.dx = std::min(std::max(v, -300), 300) / 1000.0f;
         else if (!strcmp(k, "dy")) cfg.align.dy = std::min(std::max(v, -300), 300) / 1000.0f;
     }
@@ -250,6 +253,9 @@ void drawThermalView(zc::Canvas& cv) {
     zc::text(cv, px, 150, s, 9, g_range.locked || g_frozen ? kKey : kDim, zc::F_BOLD);
 }
 
+// The last depth frame stays up while the A010 is away; say that it is old.
+bool depthStale() { return g_haveDepth && sensors::depthStatus().state != sensors::kRunning; }
+
 void drawDepthView(zc::Canvas& cv) {
     const int w = 150, h = 150, x = kImgX + 21, y = (zc::H - h) / 2;
     char a[24], b[24];
@@ -270,9 +276,10 @@ void drawDepthView(zc::Canvas& cv) {
     fmtDist(b, sizeof b, g_dFar);
     colorBar(cv, px, 118, 102, 7, true, a, b);
     char s[48];
-    if (g_haveDepth) snprintf(s, sizeof s, "%dx%d · %.0f Hz%s", g_depth.cols, g_depth.rows, g_depth.hz, g_frozen ? " · FROZEN" : "");
+    if (depthStale()) snprintf(s, sizeof s, "RECONNECTING…");
+    else if (g_haveDepth) snprintf(s, sizeof s, "%dx%d · %.0f Hz%s", g_depth.cols, g_depth.rows, g_depth.hz, g_frozen ? " · FROZEN" : "");
     else snprintf(s, sizeof s, "no depth camera");
-    zc::text(cv, px, 150, s, 9, g_frozen ? kKey : kDim, zc::F_BOLD);
+    zc::text(cv, px, 150, s, 9, g_frozen || depthStale() ? kKey : kDim, zc::F_BOLD);
 }
 
 void drawFusedView(zc::Canvas& cv) {
@@ -299,7 +306,7 @@ void drawFusedView(zc::Canvas& cv) {
     zc::text(cv, px, 99, s, 10, kDim);
     zc::text(cv, px, 114, "Z C F X  align", 9, kKey, zc::F_MONO);
     zc::text(cv, px, 126, "0  reset", 9, kKey, zc::F_MONO);
-    zc::text(cv, px, 150, g_frozen ? "FROZEN" : "", 9, kKey, zc::F_BOLD);
+    zc::text(cv, px, 150, g_frozen ? "FROZEN" : depthStale() ? "RECONNECTING…" : "", 9, kKey, zc::F_BOLD);
 }
 
 void draw3DView(zc::Canvas& cv) {
@@ -323,14 +330,15 @@ void drawHelp(zc::Canvas& cv) {
     };
     const Row left[] = {{"1-4", "Thermal Depth Fused 3D"}, {"Tab", "Next view"}, {"P", "Colours"},
                         {"L", "Lock range"},            {"Space", "Freeze"},   {"M", "Mirror"},
-                        {"U", "°C / °F"}};
+                        {"U", "°C / °F"},              {"D", "Pause A010 screen"}};
     const Row right[] = {{"S", "Snapshot"},  {"V", "Thermal lens"}, {"ZCFX", "Align / turn"},
                          {"N M", "3D zoom"}, {"0", "Reset align"},  {"H", "Close help"},
                          {"Esc", "Hold to exit"}};
-    for (int i = 0; i < 7; i++) {
-        float y = 32 + i * 18;
+    for (int i = 0; i < 8; i++) {
+        float y = 30 + i * 16.5f;
         zc::text(cv, 18, y, left[i].k, 10, kKey, zc::F_MONO);
         zc::text(cv, 58, y, left[i].v, 10, kText);
+        if (i == 7) break;
         zc::text(cv, 182, y, right[i].k, 10, kKey, zc::F_MONO);
         zc::text(cv, 222, y, right[i].v, 10, kText);
     }
@@ -446,6 +454,12 @@ void handleKey(int k) {
             toast("Temperatures in %s", cfg.fahrenheit ? "Fahrenheit" : "Celsius");
             saveSoon();
             break;
+        case D:
+            cfg.moduleScreen = !cfg.moduleScreen;
+            sensors::setModuleScreen(cfg.moduleScreen);
+            toast(cfg.moduleScreen ? "A010 screen live" : "A010 screen paused · faster depth");
+            saveSoon();
+            break;
         case V:
             cfg.align.lens ^= 1;
             toast("Thermal lens %s", view::lensName(cfg.align.lens));
@@ -521,6 +535,7 @@ int main() {
     loadSettings();
     if (const char* v = getenv("ZT_VIEW")) cfg.view = std::min(std::max(atoi(v) - 1, 0), kViews - 1);
     g_cv.resize(zc::W, zc::H);
+    sensors::setModuleScreen(cfg.moduleScreen);
     sensors::start();
     toast("%s · H for help", kViewNames[cfg.view]);
 
